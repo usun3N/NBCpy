@@ -28,6 +28,11 @@ dependencies = [
   "httpx>=0.27,<1",
 ]
 
+[project.urls]
+Homepage = "https://github.com/usun3N/NBCpy"
+Repository = "https://github.com/usun3N/NBCpy"
+Issues = "https://github.com/usun3N/NBCpy/issues"
+
 [project.optional-dependencies]
 dev = [
   "build>=1.2",
