@@ -8,8 +8,16 @@ payment, authorization, claim, user resolve, and service-wallet operations.
 
 ## Installation
 
+NBCpy is not published to PyPI yet. Install it directly from GitHub:
+
 ```bash
-pip install nbcpy
+pip install git+https://github.com/usun3N/NBCpy.git
+```
+
+To pin the current main branch:
+
+```bash
+pip install "nbcpy @ git+https://github.com/usun3N/NBCpy.git@main"
 ```
 
 For local development:
