@@ -281,6 +281,226 @@ class NaanbuCoinClient:
     def cancel_payment_request(self, request_id: str) -> JsonDict:
         return self._request("POST", f"/service/payment-requests/{request_id}/cancel")
 
+    # ------------------------------------------------------------------
+    # Maintenance status (v0.3.0)
+    # ------------------------------------------------------------------
+
+    def get_maintenance_status(self) -> bool:
+        """Return ``True`` when NaanbuCoin is available and ``False`` during maintenance.
+
+        Raises ``httpx.HTTPError`` or ``NaanbuCoinAPIError`` when the backend is unreachable or
+        answers with something other than a boolean. Use :meth:`is_available` for a fail-closed
+        check.
+        """
+
+        response = self._client.request("GET", f"{self.base_url}/maintenance/status")
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if response.is_error or not isinstance(body, bool):
+            msg = f"unexpected maintenance status response (HTTP {response.status_code})"
+            raise NaanbuCoinAPIError(
+                msg,
+                status_code=response.status_code,
+                response=body if isinstance(body, dict) else None,
+            )
+        return body
+
+    def is_available(self) -> bool:
+        """Fail-closed availability check.
+
+        ``True`` only when the maintenance status endpoint answers ``true``. Planned
+        maintenance (``false``) and an unreachable backend both return ``False``; tell your
+        users the upstream service is unavailable in your own words.
+        """
+
+        try:
+            return self.get_maintenance_status()
+        except (httpx.HTTPError, NaanbuCoinAPIError):
+            return False
+
+    # ------------------------------------------------------------------
+    # Payment allowances (v0.3.0)
+    # ------------------------------------------------------------------
+
+    def create_allowance_link(
+        self,
+        *,
+        amount: int,
+        valid_days: int,
+        idempotency_key: str,
+        memo: str | None = None,
+        external_order_id: str | None = None,
+        expires_at: str | None = None,
+    ) -> JsonDict:
+        return self._request(
+            "POST",
+            "/service/allowance-links",
+            idempotency_key=idempotency_key,
+            json=self._payload(
+                amount=amount,
+                valid_days=valid_days,
+                memo=memo,
+                external_order_id=external_order_id,
+                expires_at=expires_at,
+            ),
+        )
+
+    def get_allowance_link(self, allowance_link_id: str) -> JsonDict:
+        return self._request("GET", f"/service/allowance-links/{allowance_link_id}")
+
+    def create_allowance_callback_link(
+        self,
+        *,
+        amount: int,
+        valid_days: int,
+        callback_url: str,
+        idempotency_key: str,
+        state: str | None = None,
+        memo: str | None = None,
+        external_order_id: str | None = None,
+        expires_at: str | None = None,
+    ) -> JsonDict:
+        return self._request(
+            "POST",
+            "/service/allowance-callback-links",
+            idempotency_key=idempotency_key,
+            json=self._payload(
+                amount=amount,
+                valid_days=valid_days,
+                memo=memo,
+                external_order_id=external_order_id,
+                expires_at=expires_at,
+                callback_url=callback_url,
+                state=state,
+            ),
+        )
+
+    def get_allowance_callback_link(self, allowance_link_id: str) -> JsonDict:
+        return self._request("GET", f"/service/allowance-callback-links/{allowance_link_id}")
+
+    def get_allowance(self, allowance_id: str) -> JsonDict:
+        return self._request("GET", f"/service/allowances/{allowance_id}")
+
+    def create_allowance_payment(
+        self,
+        *,
+        allowance_id: str,
+        user_id: str,
+        amount: int,
+        external_order_id: str,
+        idempotency_key: str,
+        memo: str | None = None,
+    ) -> JsonDict:
+        """Charge the user immediately within an approved allowance.
+
+        When the allowance is exhausted, expired, or revoked the raised
+        ``NaanbuCoinAPIError`` has ``reauthorization_required == True``.
+        """
+
+        return self._request(
+            "POST",
+            "/service/allowance-payments",
+            idempotency_key=idempotency_key,
+            json=self._payload(
+                allowance_id=allowance_id,
+                user_id=user_id,
+                amount=amount,
+                external_order_id=external_order_id,
+                memo=memo,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # Subscriptions (v0.3.0)
+    # ------------------------------------------------------------------
+
+    def create_subscription_link(
+        self,
+        *,
+        external_plan_id: str,
+        external_order_id: str,
+        plan_name: str,
+        period_days: int,
+        initial_amount: int,
+        renewal_amount: int,
+        idempotency_key: str,
+        expires_at: str | None = None,
+    ) -> JsonDict:
+        """Create a subscription link.
+
+        ``external_plan_id`` identifies the plan, not the order. The amounts are fixed per
+        ``external_plan_id``; use a new ``external_plan_id`` to change them.
+        """
+
+        return self._request(
+            "POST",
+            "/service/subscription-links",
+            idempotency_key=idempotency_key,
+            json=self._payload(
+                external_plan_id=external_plan_id,
+                external_order_id=external_order_id,
+                plan_name=plan_name,
+                period_days=period_days,
+                initial_amount=initial_amount,
+                renewal_amount=renewal_amount,
+                expires_at=expires_at,
+            ),
+        )
+
+    def get_subscription_link(self, subscription_link_id: str) -> JsonDict:
+        return self._request("GET", f"/service/subscription-links/{subscription_link_id}")
+
+    def create_subscription_callback_link(
+        self,
+        *,
+        external_plan_id: str,
+        external_order_id: str,
+        plan_name: str,
+        period_days: int,
+        initial_amount: int,
+        renewal_amount: int,
+        callback_url: str,
+        idempotency_key: str,
+        state: str | None = None,
+        expires_at: str | None = None,
+    ) -> JsonDict:
+        return self._request(
+            "POST",
+            "/service/subscription-callback-links",
+            idempotency_key=idempotency_key,
+            json=self._payload(
+                external_plan_id=external_plan_id,
+                external_order_id=external_order_id,
+                plan_name=plan_name,
+                period_days=period_days,
+                initial_amount=initial_amount,
+                renewal_amount=renewal_amount,
+                expires_at=expires_at,
+                callback_url=callback_url,
+                state=state,
+            ),
+        )
+
+    def get_subscription_callback_link(self, subscription_link_id: str) -> JsonDict:
+        return self._request(
+            "GET",
+            f"/service/subscription-callback-links/{subscription_link_id}",
+        )
+
+    def get_subscription_status(self, *, user_id: str, external_plan_id: str) -> JsonDict:
+        """Return the subscription status; use ``data["active"]`` to decide access."""
+
+        return self._request(
+            "GET",
+            "/service/subscriptions/status",
+            params={"user_id": user_id, "external_plan_id": external_plan_id},
+        )
+
+    def get_subscription(self, subscription_id: str) -> JsonDict:
+        return self._request("GET", f"/service/subscriptions/{subscription_id}")
+
     def _request(
         self,
         method: str,
@@ -327,6 +547,11 @@ class NaanbuCoinClient:
 
     @staticmethod
     def _error_message(body: Mapping[str, Any]) -> str:
+        error = body.get("error")
+        if isinstance(error, Mapping):
+            message = error.get("message")
+            if isinstance(message, str):
+                return message
         for key in ("message", "error", "detail"):
             value = body.get(key)
             if isinstance(value, str):

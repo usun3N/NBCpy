@@ -1,10 +1,11 @@
 # NBCpy
 
-Python client for the NaanbuCoin Service API v0.2.0.
+Python client for the NaanbuCoin Service API v0.3.0.
 
 NBCpy is a small typed wrapper around the Service API. It is designed for web services,
 browser games, Discord bots, desktop apps, CLI tools, and other integrations that need
-payment, authorization, claim, user resolve, and service-wallet operations.
+payment, authorization, claim, payment allowance, subscription, user resolve,
+maintenance status, and service-wallet operations.
 
 ## Installation
 
@@ -70,6 +71,9 @@ status endpoint before marking payment, authorization, or claim as complete.
 - `POST /service/payment-intents`
 - `POST /service/transfers`
 - `POST /service/payment-requests`
+- `POST /service/allowance-links` / `POST /service/allowance-callback-links`
+- `POST /service/allowance-payments`
+- `POST /service/subscription-links` / `POST /service/subscription-callback-links`
 
 Use the same idempotency key only when retrying the exact same operation. Generate a new
 key for a different payment intent, transfer, or payment request.
@@ -136,6 +140,83 @@ with NaanbuCoinClient.from_env() as client:
     status = client.get_payment_link(payment_link_id)
 ```
 
+Check maintenance status before using the API (fail-closed):
+
+```python
+from nbcpy import NaanbuCoinClient
+
+with NaanbuCoinClient.from_env() as client:
+    if not client.is_available():
+        # false = planned maintenance, no response = unreachable. Stop and show your own
+        # message, e.g. "Upstream maintenance in progress".
+        ...
+```
+
+`get_maintenance_status()` returns `True` (available) / `False` (maintenance) and raises when
+the backend is unreachable, if you need to tell those cases apart. While NBC is under
+maintenance every Service API call fails with `NaanbuCoinAPIError` where
+`error.is_maintenance` is `True`.
+
+Payment allowance: get the user's approval once, then charge without an approval screen:
+
+```python
+from nbcpy import NaanbuCoinAPIError, NaanbuCoinClient, new_idempotency_key
+
+with NaanbuCoinClient.from_env() as client:
+    link = client.create_allowance_link(
+        amount=3000,
+        valid_days=30,  # 1-30 days from approval
+        memo="mini game play fee",
+        idempotency_key=new_idempotency_key("allowance-link"),
+    )
+    # Show link["data"]["allowance_url"], poll get_allowance_link() until status == "approved",
+    # then store data["allowance_id"] and data["user_id"].
+
+    try:
+        client.create_allowance_payment(
+            allowance_id="<allowance_id>",
+            user_id="<user_id>",
+            amount=250,
+            external_order_id="PLAY-20261028-0001",
+            idempotency_key=new_idempotency_key("allowance-payment"),
+        )
+    except NaanbuCoinAPIError as error:
+        if error.reauthorization_required:
+            # ALLOWANCE_INSUFFICIENT / ALLOWANCE_EXPIRED / ALLOWANCE_REVOKED:
+            # ask the user to approve a new allowance link.
+            ...
+        raise
+```
+
+Subscription: NBC manages renewals, cancellation, and expiry. Check `active` before granting
+access:
+
+```python
+from nbcpy import NaanbuCoinClient, new_idempotency_key
+
+with NaanbuCoinClient.from_env() as client:
+    link = client.create_subscription_link(
+        external_plan_id="premium-30d-v1",  # per plan, NOT per order
+        external_order_id="SUB-20261028-0001",
+        plan_name="Premium (30 days)",
+        period_days=30,
+        initial_amount=100,
+        renewal_amount=300,
+        idempotency_key=new_idempotency_key("subscription-link"),
+    )
+    # After approval:
+    status = client.get_subscription_status(
+        user_id="<user_id>", external_plan_id="premium-30d-v1"
+    )
+    if status["data"]["active"]:
+        ...
+```
+
+`external_plan_id` identifies a plan, not an order. The amounts (`period_days`,
+`initial_amount`, `renewal_amount`) are fixed per `external_plan_id`; to change them, use a
+new `external_plan_id` (users must approve it again). Cancellation is only possible on the
+NBC side; canceled subscriptions stay `active` until the paid period ends.
+
 Resolve a user by Discord ID:
 
 ```python
@@ -161,6 +242,8 @@ python -m twine check dist/*
 - Never expose the service API key in browser JavaScript.
 - Do not log API keys, tokens, payment URLs, claim URLs, or callback URLs containing state.
 - Store `transaction_id` and prevent double application of completed payment/claim results.
+- Users linked as sub-accounts are resolved to their main NBC account by the API; store the
+  `user_id` returned by NBC rather than assuming it maps 1:1 to a Discord account.
 - Treat unknown fields as forward-compatible additions.
 - Treat unknown statuses as non-terminal unless your service policy says otherwise.
 

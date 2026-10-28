@@ -94,3 +94,135 @@ def test_new_idempotency_key_has_prefix_and_is_unique() -> None:
     assert first.startswith("payment-intent-")
     assert second.startswith("payment-intent-")
     assert first != second
+
+
+def test_nested_error_body_sets_code_and_reauthorization_flag() -> None:
+    error_body = {
+        "error": {
+            "code": "ALLOWANCE_EXPIRED",
+            "message": "allowance has expired",
+            "details": {"reauthorization_required": True, "allowance_id": "alw_1"},
+        }
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/service/allowance-payments"
+        assert request.headers["Idempotency-Key"] == "pay-key-1"
+        assert json.loads(request.content) == {
+            "allowance_id": "alw_1",
+            "user_id": "user-1",
+            "amount": 10,
+            "external_order_id": "ORDER-1",
+        }
+        return json_response(error_body, 422)
+
+    with (
+        make_client(httpx.MockTransport(handler)) as client,
+        pytest.raises(NaanbuCoinAPIError) as exc_info,
+    ):
+        client.create_allowance_payment(
+            allowance_id="alw_1",
+            user_id="user-1",
+            amount=10,
+            external_order_id="ORDER-1",
+            idempotency_key="pay-key-1",
+        )
+
+    error = exc_info.value
+    assert str(error) == "allowance has expired"
+    assert error.code == "ALLOWANCE_EXPIRED"
+    assert error.reauthorization_required is True
+    assert error.is_maintenance is False
+
+
+def test_maintenance_error_is_detected() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return json_response({"error": {"code": "MAINTENANCE", "message": "maintenance"}}, 503)
+
+    with (
+        make_client(httpx.MockTransport(handler)) as client,
+        pytest.raises(NaanbuCoinAPIError) as exc_info,
+    ):
+        client.get_balance()
+
+    assert exc_info.value.is_maintenance is True
+
+
+@pytest.mark.parametrize(("payload", "expected"), [(True, True), (False, False)])
+def test_maintenance_status_returns_boolean(payload: bool, expected: bool) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/maintenance/status"
+        return httpx.Response(200, json=payload)
+
+    with make_client(httpx.MockTransport(handler)) as client:
+        assert client.get_maintenance_status() is expected
+        assert client.is_available() is expected
+
+
+def test_is_available_fails_closed_when_unreachable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("unreachable", request=request)
+
+    with make_client(httpx.MockTransport(handler)) as client:
+        assert client.is_available() is False
+        with pytest.raises(httpx.ConnectError):
+            client.get_maintenance_status()
+
+
+def test_create_allowance_callback_link_sends_body_and_idempotency_key() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/service/allowance-callback-links"
+        assert request.headers["Idempotency-Key"] == "allowance-key-1"
+        assert json.loads(request.content) == {
+            "amount": 3000,
+            "valid_days": 30,
+            "callback_url": "https://example.com/callback",
+            "state": "state-1",
+        }
+        return json_response({"data": {"allowance_link_id": "alink_1", "status": "pending"}}, 201)
+
+    with make_client(httpx.MockTransport(handler)) as client:
+        result = client.create_allowance_callback_link(
+            amount=3000,
+            valid_days=30,
+            callback_url="https://example.com/callback",
+            state="state-1",
+            idempotency_key="allowance-key-1",
+        )
+
+    assert result["data"]["allowance_link_id"] == "alink_1"
+
+
+def test_create_subscription_link_and_status() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            assert request.url.path == "/api/v1/service/subscription-links"
+            assert request.headers["Idempotency-Key"] == "sub-key-1"
+            assert json.loads(request.content) == {
+                "external_plan_id": "premium-30d-v1",
+                "external_order_id": "SUB-1",
+                "plan_name": "Premium",
+                "period_days": 30,
+                "initial_amount": 100,
+                "renewal_amount": 300,
+            }
+            return json_response({"data": {"subscription_link_id": "slink_1"}}, 201)
+        assert request.url.path == "/api/v1/service/subscriptions/status"
+        assert request.url.params["user_id"] == "user-1"
+        assert request.url.params["external_plan_id"] == "premium-30d-v1"
+        return json_response({"data": {"active": True, "remaining_days": 12}})
+
+    with make_client(httpx.MockTransport(handler)) as client:
+        link = client.create_subscription_link(
+            external_plan_id="premium-30d-v1",
+            external_order_id="SUB-1",
+            plan_name="Premium",
+            period_days=30,
+            initial_amount=100,
+            renewal_amount=300,
+            idempotency_key="sub-key-1",
+        )
+        status = client.get_subscription_status(user_id="user-1", external_plan_id="premium-30d-v1")
+
+    assert link["data"]["subscription_link_id"] == "slink_1"
+    assert status["data"]["active"] is True
